@@ -51,6 +51,11 @@
   command: /root/iptables-rules-generator.sh
   changed_when: False
 
+# Included always: it deploys the external SNAT plugin when enabled and
+# cleans up legacy artifacts (old plugin / inline SNAT) otherwise.
+- name: Iptables | Configure external SNAT plugin
+  include_tasks: external_snat.yml
+
 - name: Iptables | Save existing rules
   become: yes
   command: netfilter-persistent save

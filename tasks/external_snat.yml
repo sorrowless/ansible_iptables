@@ -1,0 +1,107 @@
+---
+# External SNAT management (included from tasks/rules.yml).
+#
+# The plugin is deployed only when external_snat_enabled is true. The legacy
+# plugin (20-foreign-snat) is removed unconditionally, so a leftover from an
+# earlier role cannot duplicate SNAT rules during `netfilter-persistent save`.
+
+- name: External SNAT | Remove legacy 20-foreign-snat plugin
+  become: yes
+  file:
+    path: /usr/share/netfilter-persistent/plugins.d/20-foreign-snat
+    state: absent
+
+- name: External SNAT | Deploy plugin and apply rules
+  become: yes
+  when: external_snat_enabled | bool
+  block:
+    # Check that all required variables exist BEFORE normalizing external_ip.
+    # Without this, a missing external_ip would make the set_fact below fail
+    # with an unclear "undefined variable" error.
+    - name: External SNAT | Assert required variables are defined
+      assert:
+        that:
+          - external_interface is defined and external_interface | length > 0
+          - external_ip is defined
+          - external_subnet_mask is defined
+          - external_gateway is defined
+          - external_vm_private_subnet is defined
+          - external_vm_private_gateway is defined
+        fail_msg: >-
+          external_snat_enabled is true, but required external_* variables are
+          not set (external_interface, external_ip, external_subnet_mask,
+          external_gateway, external_vm_private_subnet,
+          external_vm_private_gateway). Define them in host_vars for this host,
+          or set external_snat_enabled: false.
+
+    - name: External SNAT | Normalize external_ip to list
+      set_fact:
+        external_ip_list: >-
+          {{
+            (external_ip.split(',') if (external_ip is string) else external_ip)
+            | map('trim') | reject('equalto', '') | list
+          }}
+
+    - name: External SNAT | Assert preconditions
+      assert:
+        that:
+          - external_ip_list | length > 0
+          - external_ip_list | select('match', '^\d{1,3}(\.\d{1,3}){3}$') | list | length == external_ip_list | length
+          - external_subnet_mask | int >= 0 and external_subnet_mask | int <= 32
+          - external_vm_private_subnet.split('/') | length == 2
+          - external_vm_private_subnet.split('/')[1] | int == 24
+          - external_vm_private_gateway.split('.')[0:3] == external_vm_private_subnet.split('/')[0].split('.')[0:3]
+          - external_snat_chunk_start | int >= 1
+          - (external_snat_chunk_start | int) + (external_ip_list | length) * (external_snat_vms_per_ip | int) - 1 <= 254
+          - external_interface in ansible_interfaces
+        fail_msg: >-
+          External SNAT preconditions failed. Check external_* variables and make
+          sure external_gateway/netplan has been applied already (interface
+          {{ external_interface | default('<undefined>') }}).
+
+    - name: External SNAT | Deploy 20-external-snat plugin
+      template:
+        src: 20-external-snat.j2
+        dest: /usr/share/netfilter-persistent/plugins.d/20-external-snat
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: External SNAT | Apply SNAT rules now
+      command: /usr/share/netfilter-persistent/plugins.d/20-external-snat start
+      changed_when: false
+
+    - name: External SNAT | Enable netfilter-persistent service
+      systemd:
+        name: netfilter-persistent
+        enabled: true
+
+- name: External SNAT | Disable plugin and remove chain
+  become: yes
+  when: not (external_snat_enabled | bool)
+  block:
+    - name: External SNAT | Remove 20-external-snat plugin
+      file:
+        path: /usr/share/netfilter-persistent/plugins.d/20-external-snat
+        state: absent
+
+    # Delete only POSTROUTING jumps to our own chain, matched by the target
+    # chain name. We delete by rule number (from `iptables -L --line-numbers`):
+    # the first match is removed, then the list is re-read. Foreign rules are
+    # never touched.
+    - name: External SNAT | Remove EXTERNAL_SNAT chain and jump
+      shell: |
+        set -e
+        CHAIN="{{ external_snat_chain | default('EXTERNAL_SNAT') }}"
+        IPT="$(command -v iptables || echo /usr/sbin/iptables)"
+        while :; do
+          rule_number=$(
+            "$IPT" -w 10 -t nat -L POSTROUTING --line-numbers -n 2>/dev/null \
+            | awk -v c="$CHAIN" '$2 == c {print $1; exit}'
+          )
+          [ -z "$rule_number" ] && break
+          "$IPT" -w 10 -t nat -D POSTROUTING "$rule_number" || break
+        done
+        "$IPT" -w 10 -t nat -F "$CHAIN" 2>/dev/null || true
+        "$IPT" -w 10 -t nat -X "$CHAIN" 2>/dev/null || true
+      changed_when: false

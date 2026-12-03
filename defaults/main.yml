@@ -23,3 +23,30 @@ iptables_defaults:
   # Allow ICMP
   icmp_allowed: yes
 
+# --- External SNAT (optional) -----------------------------------------------
+# SNAT for virtual machines behind an external gateway. Managed by the
+# netfilter-persistent plugin `20-external-snat` (chain nat/EXTERNAL_SNAT +
+# a single jump from POSTROUTING). Disabled by default (opt-in).
+#
+# To enable, set in group_vars/host_vars:
+#   external_snat_enabled: true
+#   external_interface: <uplink interface>       # e.g. enp1s0f0
+#   external_ip: [<public ip>, ...]              # list or comma-separated string
+#   external_subnet_mask: <prefix>               # e.g. 28
+#   external_gateway: <uplink next-hop>          # e.g. 203.0.113.1
+#   external_vm_private_subnet: <vm subnet /24>  # e.g. 198.51.100.0/24
+#   external_vm_private_gateway: <vm gateway>    # e.g. 198.51.100.1
+#   external_snat_vms_per_ip: 5                  # chunk size (per host)
+external_snat_enabled: false
+
+# Name of the nat chain that holds the SNAT rules.
+external_snat_chain: EXTERNAL_SNAT
+
+# First VM host octet used by the first SNAT chunk. The octet before it
+# (chunk_start - 1) is left for the fallback rule. Example: 11 -> chunks
+# start at .11, .10 stays for the fallback.
+external_snat_chunk_start: 11
+
+# Number of VM IP addresses per external IP (chunk size). Overridden per host
+# in host_vars when the fleet uses different values.
+external_snat_vms_per_ip: 5

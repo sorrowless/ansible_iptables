@@ -35,10 +35,14 @@ save_rules()
 	if [ ! -f /proc/net/ip_tables_names ]; then
 		echo "Warning: skipping IPv4 (no modules loaded)"
 	elif [ -x /sbin/iptables-save ]; then
-        touch /etc/iptables/rules.v4
-        chmod 0640 /etc/iptables/rules.v4
-		iptables-save > /etc/iptables/rules.v4
-		if [ $? -ne 0 ]; then
+		# Atomic save: write to a temp file and rename, so a failed
+		# iptables-save cannot leave rules.v4 empty or truncated.
+		tmp="$(mktemp /etc/iptables/rules.v4.XXXXXX)"
+		if iptables-save > "$tmp"; then
+			chmod 0640 "$tmp"
+			mv "$tmp" /etc/iptables/rules.v4
+		else
+			rm -f "$tmp"
 			rc=1
 		fi
 	fi

@@ -1,0 +1,135 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# =============================================================================
+# netfilter-persistent plugin: external SNAT for virtual machines.
+#
+# WHAT IT DOES
+# ------------
+# Keeps the nat chain {{ external_snat_chain | default('EXTERNAL_SNAT') }} with:
+#   * one SNAT rule per external IP — each rule covers a contiguous "chunk" of
+#     {{ external_snat_vms_per_ip }} VM addresses and translates it to that external IP;
+#   * one fallback SNAT rule — the rest of the VM subnet is translated to the
+#     first external IP;
+#   * exactly one jump from POSTROUTING into the chain.
+#
+# The plugin is idempotent and re-applies SNAT on save/start/flush, so SNAT
+# survives `flush_all: yes` (the iptables role) and reboot.
+#
+# HOW CHUNKS ARE BUILT (example, only /24 is supported)
+# -----------------------------------------------------
+#   VM subnet    198.51.100.0/24
+#   external_ip  [203.0.113.10, 203.0.113.11]
+#   vms_per_ip   5,  chunk_start 11
+#
+#   chunk 0: 198.51.100.11-198.51.100.15  -> SNAT to 203.0.113.10
+#   chunk 1: 198.51.100.16-198.51.100.20  -> SNAT to 203.0.113.11
+#   fallback: 198.51.100.0/24 (the rest)  -> SNAT to 203.0.113.10
+#
+# Addresses below chunk_start (.1-.10 here) are left for the bridge/host and
+# the fallback. Ranges are computed on the LAST octet, therefore only /24.
+# =============================================================================
+
+set -euo pipefail
+
+CHAIN="{{ external_snat_chain | default('EXTERNAL_SNAT') }}"
+VM_SUBNET="{{ external_vm_private_subnet }}"
+IFACE="{{ external_interface }}"
+RULES_V4="/etc/iptables/rules.v4"
+
+# One external IP per chunk. Rendered from external_ip_list (asserted IPv4).
+EXTERNAL_IPS=({{ external_ip_list | join(' ') }})
+
+# First host octet of the first chunk (default 11) and the chunk size.
+CHUNK_START={{ external_snat_chunk_start | int }}
+PER_IP={{ external_snat_vms_per_ip | int }}
+
+# First three octets of the VM subnet: "198.51.100.0/24" -> "198.51.100".
+# Chunk ranges differ only in the last octet, so it is used as a fixed prefix.
+NET3="${VM_SUBNET%.*}"
+
+IPTABLES="$(command -v iptables || echo /usr/sbin/iptables)"
+IPTABLES_SAVE="$(command -v iptables-save || echo /usr/sbin/iptables-save)"
+
+# Build nat/EXTERNAL_SNAT: one SNAT rule per external IP + a fallback rule.
+apply_snat() {
+  "$IPTABLES" -w 10 -t nat -N "$CHAIN" 2>/dev/null || true
+  "$IPTABLES" -w 10 -t nat -F "$CHAIN"
+
+  # Chunk i (0-based) covers last octets [first_octet .. last_octet] where
+  #   first_octet = CHUNK_START + i * PER_IP
+  #   last_octet  = first_octet + PER_IP - 1
+  # Example: CHUNK_START=11, PER_IP=5 -> chunk 0 = .11-.15, chunk 1 = .16-.20.
+  local i=0 ip first_octet last_octet
+  for ip in "${EXTERNAL_IPS[@]}"; do
+    first_octet=$(( CHUNK_START + i * PER_IP ))
+    last_octet=$(( first_octet + PER_IP - 1 ))
+    "$IPTABLES" -w 10 -t nat -A "$CHAIN" \
+      -m iprange --src-range "${NET3}.${first_octet}-${NET3}.${last_octet}" \
+      -o "$IFACE" -m comment --comment "external SNAT chunk $i" \
+      -j SNAT --to-source "$ip"
+    i=$(( i + 1 ))
+  done
+
+  # Everything else in the VM subnet -> first external IP.
+  "$IPTABLES" -w 10 -t nat -A "$CHAIN" \
+    -s "$VM_SUBNET" -o "$IFACE" -m comment --comment "external SNAT fallback" \
+    -j SNAT --to-source "${EXTERNAL_IPS[0]}"
+
+  # Exactly one jump from POSTROUTING into the chain.
+  if ! "$IPTABLES" -w 10 -t nat -C POSTROUTING -s "$VM_SUBNET" -o "$IFACE" -j "$CHAIN" 2>/dev/null; then
+    "$IPTABLES" -w 10 -t nat -A POSTROUTING -s "$VM_SUBNET" -o "$IFACE" -j "$CHAIN"
+  fi
+}
+
+# Remove legacy rules left by the old gateway role:
+#   * the old plugin file 20-foreign-snat;
+#   * old inline SNAT rules in POSTROUTING, identified by their comments
+#     "SNAT Chunk N" / "SNAT Fallback for remaining VMs".
+# Foreign POSTROUTING rules (VPN, Docker, libvirt, ...) never carry these
+# comments and are never touched.
+cleanup_legacy() {
+  rm -f /usr/share/netfilter-persistent/plugins.d/20-foreign-snat
+
+  # Delete the first matching rule, then re-read the list (removing a rule
+  # shifts the numbers after it, so we always take the first match again).
+  local rule_number
+  while :; do
+    rule_number=$(
+      "$IPTABLES" -w 10 -t nat -L POSTROUTING --line-numbers -n 2>/dev/null \
+      | awk '/SNAT Chunk|SNAT Fallback for remaining VMs/ {print $1; exit}'
+    )
+    [ -z "$rule_number" ] && break
+    "$IPTABLES" -w 10 -t nat -D POSTROUTING "$rule_number" || break
+  done
+}
+
+# Save current rules atomically (temp file + rename).
+save_rules() {
+  local tmp
+  tmp="$(mktemp /etc/iptables/rules.v4.XXXXXX)"
+  "$IPTABLES_SAVE" > "$tmp"
+  chmod 0640 "$tmp"
+  mv "$tmp" "$RULES_V4"
+}
+
+case "${1:-}" in
+  start|restart|reload|force-reload)
+    cleanup_legacy
+    apply_snat
+    ;;
+  save)
+    cleanup_legacy
+    apply_snat
+    save_rules
+    ;;
+  flush)
+    # flush вызывается после 15-ip4tables flush, который снёс все таблицы.
+    # Мы должны вернуть SNAT.
+    apply_snat
+    save_rules
+    ;;
+  *)
+    echo "Usage: $0 {start|restart|reload|force-reload|save|flush}" >&2
+    exit 1
+    ;;
+esac
