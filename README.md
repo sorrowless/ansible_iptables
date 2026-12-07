@@ -44,19 +44,22 @@ netfilter-persistent plugin avoids this: it keeps SNAT in its own chain
 `EXTERNAL_SNAT` with a single jump from `POSTROUTING`, and re-applies it on
 `save`/`start`/`flush`, so SNAT survives `flush_all` and reboot.
 
+For detailed architecture, variable validation, chunking model, and plugin
+lifecycle, see [docs/users/external-snat.md](docs/users/external-snat.md) (in Russian).
+
 ```yaml
 external_snat_enabled: true        # default: false
 external_snat_chain: EXTERNAL_SNAT
-external_snat_chunk_start: 11      # .10 stays for the fallback
 external_snat_vms_per_ip: 5        # VM addresses per external IP (chunk size)
 
-# Provided by the external gateway role / host_vars:
+# Provided by the external gateway role / group_vars / host_vars:
 external_interface: enp1s0f0
 external_ip: [203.0.113.10, 203.0.113.11]
 external_subnet_mask: 28
 external_gateway: 203.0.113.1
 external_vm_private_subnet: 198.51.100.0/24
 external_vm_private_gateway: 198.51.100.1
+external_vm_dhcp_start: 198.51.100.10
 ```
 
 Run it after the network (Netplan) is applied — a separate play, so Netplan
