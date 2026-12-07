@@ -59,6 +59,7 @@ apply_snat() {
   # Chunk i (0-based) covers last octets [first_octet .. last_octet] where
   #   first_octet = CHUNK_START + i * PER_IP
   #   last_octet  = first_octet + PER_IP - 1
+# Example: CHUNK_START=10, PER_IP=5 -> chunk 0 = .10-.14, chunk 1 = .15-.19.
   local i=0 ip first_octet last_octet
   for ip in "${EXTERNAL_IPS[@]}"; do
     first_octet=$(( CHUNK_START + i * PER_IP ))
