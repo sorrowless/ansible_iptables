@@ -18,14 +18,15 @@
 # HOW CHUNKS ARE BUILT (example, only /24 is supported)
 # -----------------------------------------------------
 #   VM subnet    198.51.100.0/24
+#   dhcp_start   198.51.100.10
 #   external_ip  [203.0.113.10, 203.0.113.11]
-#   vms_per_ip   5,  chunk_start 11
+#   vms_per_ip   5
 #
-#   chunk 0: 198.51.100.11-198.51.100.15  -> SNAT to 203.0.113.10
-#   chunk 1: 198.51.100.16-198.51.100.20  -> SNAT to 203.0.113.11
+#   chunk 0: 198.51.100.10-198.51.100.14  -> SNAT to 203.0.113.10
+#   chunk 1: 198.51.100.15-198.51.100.19  -> SNAT to 203.0.113.11
 #   fallback: 198.51.100.0/24 (the rest)  -> SNAT to 203.0.113.10
 #
-# Addresses below chunk_start (.1-.10 here) are left for the bridge/host and
+# Addresses below dhcp_start (.1-.9 here) are left for the bridge/host and
 # the fallback. Ranges are computed on the LAST octet, therefore only /24.
 # =============================================================================
 
@@ -39,8 +40,8 @@ RULES_V4="/etc/iptables/rules.v4"
 # One external IP per chunk. Rendered from external_ip_list (asserted IPv4).
 EXTERNAL_IPS=({{ external_ip_list | join(' ') }})
 
-# First host octet of the first chunk (default 11) and the chunk size.
-CHUNK_START={{ external_snat_chunk_start | int }}
+# First host octet of the first chunk (taken from external_vm_dhcp_start) and the chunk size.
+CHUNK_START={{ external_vm_dhcp_start.split('.')[3] | int }}
 PER_IP={{ external_snat_vms_per_ip | int }}
 
 # First three octets of the VM subnet: "198.51.100.0/24" -> "198.51.100".
@@ -58,7 +59,6 @@ apply_snat() {
   # Chunk i (0-based) covers last octets [first_octet .. last_octet] where
   #   first_octet = CHUNK_START + i * PER_IP
   #   last_octet  = first_octet + PER_IP - 1
-  # Example: CHUNK_START=11, PER_IP=5 -> chunk 0 = .11-.15, chunk 1 = .16-.20.
   local i=0 ip first_octet last_octet
   for ip in "${EXTERNAL_IPS[@]}"; do
     first_octet=$(( CHUNK_START + i * PER_IP ))

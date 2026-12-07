@@ -12,6 +12,12 @@
   delay: 10
   until: result is not failed
 
+- name: Iptables | Ensure netfilter-persistent service enabled.
+  become: yes
+  systemd:
+    name: netfilter-persistent
+    enabled: true
+
 - name: Iptables | Ensure that netfilter-persistent plugins directory exists
   become: yes
   file:

@@ -27,12 +27,13 @@
           - external_gateway is defined
           - external_vm_private_subnet is defined
           - external_vm_private_gateway is defined
+          - external_vm_dhcp_start is defined and external_vm_dhcp_start | length > 0
         fail_msg: >-
           external_snat_enabled is true, but required external_* variables are
           not set (external_interface, external_ip, external_subnet_mask,
           external_gateway, external_vm_private_subnet,
-          external_vm_private_gateway). Define them in host_vars for this host,
-          or set external_snat_enabled: false.
+          external_vm_private_gateway, external_vm_dhcp_start). Define them in
+          group_vars/host_vars for this host, or set external_snat_enabled: false.
 
     - name: External SNAT | Normalize external_ip to list
       set_fact:
@@ -51,8 +52,11 @@
           - external_vm_private_subnet.split('/') | length == 2
           - external_vm_private_subnet.split('/')[1] | int == 24
           - external_vm_private_gateway.split('.')[0:3] == external_vm_private_subnet.split('/')[0].split('.')[0:3]
-          - external_snat_chunk_start | int >= 1
-          - (external_snat_chunk_start | int) + (external_ip_list | length) * (external_snat_vms_per_ip | int) - 1 <= 254
+          - external_vm_dhcp_start is match('^\d{1,3}(\.\d{1,3}){3}$')
+          - external_vm_dhcp_start.split('.')[0:3] == external_vm_private_subnet.split('/')[0].split('.')[0:3]
+          - external_vm_dhcp_start.split('.')[3] | int >= 1
+          - external_vm_dhcp_start.split('.')[3] | int != external_vm_private_gateway.split('.')[3] | int
+          - (external_vm_dhcp_start.split('.')[3] | int) + (external_ip_list | length) * (external_snat_vms_per_ip | int) - 1 <= 254
           - external_interface in ansible_interfaces
         fail_msg: >-
           External SNAT preconditions failed. Check external_* variables and make
@@ -70,11 +74,6 @@
     - name: External SNAT | Apply SNAT rules now
       command: /usr/share/netfilter-persistent/plugins.d/20-external-snat start
       changed_when: false
-
-    - name: External SNAT | Enable netfilter-persistent service
-      systemd:
-        name: netfilter-persistent
-        enabled: true
 
 - name: External SNAT | Disable plugin and remove chain
   become: yes

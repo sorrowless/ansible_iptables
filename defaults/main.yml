@@ -36,16 +36,12 @@ iptables_defaults:
 #   external_gateway: <uplink next-hop>          # e.g. 203.0.113.1
 #   external_vm_private_subnet: <vm subnet /24>  # e.g. 198.51.100.0/24
 #   external_vm_private_gateway: <vm gateway>    # e.g. 198.51.100.1
+#   external_vm_dhcp_start: <first vm ip>        # e.g. 198.51.100.10
 #   external_snat_vms_per_ip: 5                  # chunk size (per host)
 external_snat_enabled: false
 
 # Name of the nat chain that holds the SNAT rules.
 external_snat_chain: EXTERNAL_SNAT
-
-# First VM host octet used by the first SNAT chunk. The octet before it
-# (chunk_start - 1) is left for the fallback rule. Example: 11 -> chunks
-# start at .11, .10 stays for the fallback.
-external_snat_chunk_start: 11
 
 # Number of VM IP addresses per external IP (chunk size). Overridden per host
 # in host_vars when the fleet uses different values.
